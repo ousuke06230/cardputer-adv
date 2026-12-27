@@ -62,7 +62,7 @@ String lastLang = "ja";
 bool enToJa = true;
 
 static constexpr size_t SAMPLE_RATE = 16000;
-static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 6;
+static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 5;
 int16_t* recBuffer = nullptr;
 
 struct RomajiMap { const char* r; const char* h; };
@@ -177,7 +177,8 @@ String translateText(String text, String sl, String tl) {
   HTTPClient http;
   String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + sl + "&tl=" + tl + "&dt=t&q=" + urlEncode(text);
   if (http.begin(client, url)) {
-    if (http.GET() == 200) {
+    int code = http.GET();
+    if (code == 200) {
       String payload = http.getString();
       DynamicJsonDocument doc(4096);
       if (!deserializeJson(doc, payload)) {
@@ -190,8 +191,9 @@ String translateText(String text, String sl, String tl) {
       }
     }
     http.end();
+    return "HTTP Err: " + String(code);
   }
-  return "Translation Error";
+  return "Conn Error";
 }
 
 void speakText(String text, String lang) {
@@ -210,11 +212,18 @@ void speakText(String text, String lang) {
   }
 }
 
+// メモリ節約・確実接続版 Groq Whisper API送信
 String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLang) {
   if (groqApiKey.length() == 0) return "No groq_key.txt";
+
   WiFiClientSecure client;
   client.setInsecure();
-  if (!client.connect("api.groq.com", 443)) return "Groq Conn Err";
+  client.setHandshakeTimeout(15);
+  client.setTimeout(15000);
+
+  if (!client.connect("api.groq.com", 443)) {
+    return "SSL Connect Fail";
+  }
 
   uint32_t dataSize = sampleCount * 2;
   uint32_t fileSize = dataSize + 36;
@@ -227,10 +236,24 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   };
 
   String boundary = "----CardputerBoundary";
-  String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
-  String tail = "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n" +
-                "--" + boundary + "\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nverbose_json\r\n" +
-                "--" + boundary + "--\r\n";
+  String head = "--" + boundary + "
+Content-Disposition: form-data; name="file"; filename="audio.wav"
+Content-Type: audio/wav
+
+";
+  String tail = "
+--" + boundary + "
+Content-Disposition: form-data; name="model"
+
+whisper-large-v3-turbo
+" +
+                "--" + boundary + "
+Content-Disposition: form-data; name="response_format"
+
+verbose_json
+" +
+                "--" + boundary + "--
+";
 
   uint32_t totalLen = head.length() + 44 + dataSize + tail.length();
 
@@ -239,27 +262,55 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   client.println("Authorization: Bearer " + groqApiKey);
   client.println("Content-Type: multipart/form-data; boundary=" + boundary);
   client.println("Content-Length: " + String(totalLen));
+  client.println("Connection: close");
   client.println();
   client.print(head);
   client.write(wavHeader, 44);
-  client.write((uint8_t*)samples, dataSize);
+
+  // 分割送信でバッファ詰まり防止
+  const uint8_t* ptr = (const uint8_t*)samples;
+  size_t remaining = dataSize;
+  while (remaining > 0) {
+    size_t toSend = min((size_t)2048, remaining);
+    size_t sent = client.write(ptr, toSend);
+    if (sent == 0) break;
+    ptr += sent;
+    remaining -= sent;
+    delay(1);
+  }
   client.print(tail);
 
-  while (client.connected()) {
-    String line = client.readStringUntil('\n');
-    if (line == "\r") break;
+  unsigned long timeout = millis();
+  while (!client.available() && millis() - timeout < 15000) {
+    delay(10);
+  }
+  if (!client.available()) {
+    client.stop();
+    return "Groq Timeout";
+  }
+
+  while (client.connected() || client.available()) {
+    String line = client.readStringUntil('
+');
+    if (line == "
+") break;
   }
   String response = client.readString();
+  client.stop();
+
   int jsonStart = response.indexOf('{');
   if (jsonStart >= 0) response = response.substring(jsonStart);
 
   DynamicJsonDocument doc(4096);
   if (!deserializeJson(doc, response)) {
+    if (doc.containsKey("error")) {
+      return "API: " + doc["error"]["message"].as<String>();
+    }
     String lang = doc["language"].as<String>();
     detectedLang = (lang.indexOf("ja") >= 0 || lang.indexOf("Japanese") >= 0) ? "ja" : "en";
     return doc["text"].as<String>();
   }
-  return "STT Error";
+  return "JSON Parse Err";
 }
 
 void drawWifiList() {
@@ -302,19 +353,19 @@ void drawTranslateScreen(String statusMsg = "") {
   M5Cardputer.Display.setFont(&fonts::efontJA_16);
   M5Cardputer.Display.setTextSize(1);
 
-  M5Cardputer.Display.fillRect(0, 0, 240, 22, NAVY);
+  M5Cardputer.Display.fillRect(0, 0, 240, 20, NAVY);
   M5Cardputer.Display.setTextColor(WHITE, NAVY);
-  M5Cardputer.Display.setCursor(4, 3);
+  M5Cardputer.Display.setCursor(4, 2);
   M5Cardputer.Display.print(enToJa ? "[EN->JA] G0:音声 Tab:切替" : "[JA->EN] G0:音声 Tab:切替");
 
   M5Cardputer.Display.setTextColor(GREEN, BLACK);
-  M5Cardputer.Display.setCursor(5, 26);
+  M5Cardputer.Display.setCursor(4, 24);
   String dispIn = enToJa ? rawInput : (convertedJa.length() > 0 ? convertedJa : romajiToHiragana(rawInput));
   M5Cardputer.Display.println("In: " + dispIn + "_");
 
-  M5Cardputer.Display.drawLine(0, 50, 240, 50, DARKGREY);
+  M5Cardputer.Display.drawLine(0, 48, 240, 48, DARKGREY);
   M5Cardputer.Display.setTextColor(WHITE, BLACK);
-  M5Cardputer.Display.setCursor(5, 55);
+  M5Cardputer.Display.setCursor(4, 53);
   if (statusMsg.length() > 0) {
     M5Cardputer.Display.println(statusMsg);
   } else {
@@ -326,15 +377,17 @@ void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
   M5Cardputer.Display.setRotation(1);
+  M5Cardputer.Display.setTextWrap(true);
 
-  M5Cardputer.Speaker.setVolume(200);
+  M5Cardputer.Speaker.setVolume(220);
   out = new AudioOutputM5Speaker(&M5Cardputer.Speaker, 0);
 
   SPI.begin(40, 39, 14, 12);
   if (SD.begin(12)) {
     if (SD.exists("/groq_key.txt")) {
       File f = SD.open("/groq_key.txt");
-      groqApiKey = f.readStringUntil('\n');
+      groqApiKey = f.readStringUntil('
+');
       groqApiKey.trim();
       f.close();
     }
@@ -378,6 +431,13 @@ void loop() {
       String recognized = transcribeAudio(recBuffer, recorded, detectedLang);
       rawInput = recognized;
       convertedJa = recognized;
+
+      // 認識エラー時は翻訳せずエラー表示のみにする
+      if (recognized.startsWith("SSL ") || recognized.startsWith("Groq ") || recognized.startsWith("API:") || recognized.startsWith("No ") || recognized.startsWith("JSON")) {
+        lastResult = recognized;
+        drawTranslateScreen();
+        return;
+      }
 
       String targetLang = (detectedLang == "ja") ? "en" : "ja";
       drawTranslateScreen("翻訳中...");
@@ -439,7 +499,7 @@ void loop() {
         return;
       }
       for (auto c : status.word) {
-        if (c == '\\') {
+        if (c == '\') {
           speakText(lastResult, lastLang);
           return;
         }
