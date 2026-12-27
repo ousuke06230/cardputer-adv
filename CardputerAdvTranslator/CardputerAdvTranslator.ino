@@ -97,16 +97,25 @@ String romajiToHiragana(String input) {
   String res = "";
   int i = 0;
   while (i < input.length()) {
-    if (i + 1 < input.length() && input[i] == input[i+1] && strchr("kstnhmyrwgzdbp", input[i])) {
+    // 1. 「nn」は最優先で「ん」に変換（促音「っ」より先に判定！）
+    if (i + 1 < input.length() && input[i] == 'n' && input[i+1] == 'n') {
+      res += "ん";
+      i += 2;
+      continue;
+    }
+    // 2. 促音（っ）判定（n は除外済み）
+    if (i + 1 < input.length() && input[i] == input[i+1] && strchr("kstnhmyrwgzdbp", input[i]) && input[i] != 'n') {
       res += "っ";
       i++;
       continue;
     }
+    // 3. 「n」の後ろが子音（a,i,u,e,o,y,n以外）なら「ん」
     if (input[i] == 'n' && i + 1 < input.length() && !strchr("aiueoyn", input[i+1])) {
       res += "ん";
       i++;
       continue;
     }
+
     bool matched = false;
     for (int len = 3; len >= 1; len--) {
       if (i + len <= input.length()) {
