@@ -175,28 +175,52 @@ String convertKanji(String hiragana) {
 
 String translateText(String text, String sl, String tl) {
   if (text.length() == 0) return "";
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + sl + "&tl=" + tl + "&dt=t&q=" + urlEncode(text);
-  if (http.begin(client, url)) {
-    int code = http.GET();
-    if (code == 200) {
-      String payload = http.getString();
-      DynamicJsonDocument doc(4096);
-      if (!deserializeJson(doc, payload)) {
-        String translated = "";
-        for (JsonVariant s : doc[0].as<JsonArray>()) {
-          translated += s[0].as<String>();
+
+  // 1. Google翻訳（HTTP直接アクセスで高速・安定通信）
+  {
+    HTTPClient http;
+    http.setUserAgent("Mozilla/5.0");
+    http.setTimeout(8000);
+    String url = "http://googleapis.com" + sl + "&tl=" + tl + "&dt=t&q=" + urlEncode(text);
+    if (http.begin(url)) {
+      int code = http.GET();
+      if (code == 200) {
+        String payload = http.getString();
+        DynamicJsonDocument doc(4096);
+        if (!deserializeJson(doc, payload)) {
+          String translated = "";
+          for (JsonVariant s : doc[0].as<JsonArray>()) {
+            translated += s[0].as<String>();
+          }
+          http.end();
+          if (translated.length() > 0) return translated;
         }
-        http.end();
-        return translated;
       }
+      http.end();
     }
-    http.end();
-    return "HTTP Err: " + String(code);
   }
-  return "Conn Error";
+
+  // 2. バックアップ：MyMemory API（Googleが一時ブロックした場合の自動フォールバック）
+  {
+    HTTPClient http;
+    http.setTimeout(8000);
+    String url = "http://translated.net" + urlEncode(text) + "&langpair=" + sl + "%7C" + tl;
+    if (http.begin(url)) {
+      int code = http.GET();
+      if (code == 200) {
+        String payload = http.getString();
+        DynamicJsonDocument doc(4096);
+        if (!deserializeJson(doc, payload)) {
+          String translated = doc["responseData"]["translatedText"].as<String>();
+          http.end();
+          if (translated.length() > 0) return translated;
+        }
+      }
+      http.end();
+      return "Err HTTP:" + String(code);
+    }
+  }
+  return "Net Err";
 }
 
 void speakText(String text, String lang) {
