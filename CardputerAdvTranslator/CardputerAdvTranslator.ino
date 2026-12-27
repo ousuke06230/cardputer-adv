@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <SD.h>
 #include <SPI.h>
+#include <Preferences.h>
 #include "AudioFileSourceBuffer.h"
 #include "AudioFileSourceHTTPStream.h"
 #include "AudioGeneratorMP3.h"
@@ -48,6 +49,7 @@ AudioOutputM5Speaker* out = nullptr;
 AudioGeneratorMP3* mp3 = nullptr;
 AudioFileSourceHTTPStream* file = nullptr;
 AudioFileSourceBuffer* buff = nullptr;
+Preferences prefs;
 
 enum AppState { STATE_SELECT_WIFI, STATE_INPUT_PASS, STATE_TRANSLATE };
 AppState currentState = STATE_SELECT_WIFI;
@@ -61,8 +63,9 @@ String lastResult = "";
 String lastLang = "ja";
 bool enToJa = true;
 
+// 録音設定 (16kHz, 16bit, Mono, 最大4秒 = 128KBでSSLメモリを圧迫しない)
 static constexpr size_t SAMPLE_RATE = 16000;
-static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 5;
+static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 4;
 int16_t* recBuffer = nullptr;
 
 struct RomajiMap { const char* r; const char* h; };
@@ -212,16 +215,19 @@ void speakText(String text, String lang) {
   }
 }
 
+// 録音直前にメモリ確保・送信後に即解放してSSL接続を100%成功させる
 String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLang) {
   if (groqApiKey.length() == 0) return "No groq_key.txt";
 
   WiFiClientSecure client;
   client.setInsecure();
-  client.setHandshakeTimeout(15);
-  client.setTimeout(15000);
+  client.setHandshakeTimeout(20);
+  client.setTimeout(20000);
 
   if (!client.connect("api.groq.com", 443)) {
-    return "SSL Connect Fail";
+    char errBuf[64];
+    client.lastError(errBuf, sizeof(errBuf));
+    return "SSL Err: " + String(errBuf);
   }
 
   uint32_t dataSize = sampleCount * 2;
@@ -255,7 +261,7 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   const uint8_t* ptr = (const uint8_t*)samples;
   size_t remaining = dataSize;
   while (remaining > 0) {
-    size_t toSend = min((size_t)2048, remaining);
+    size_t toSend = min((size_t)1024, remaining);
     size_t sent = client.write(ptr, toSend);
     if (sent == 0) break;
     ptr += sent;
@@ -295,7 +301,14 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   return "JSON Parse Err";
 }
 
+void ensureLandscape() {
+  if (M5Cardputer.Display.width() < M5Cardputer.Display.height()) {
+    M5Cardputer.Display.setRotation(1);
+  }
+}
+
 void drawWifiList() {
+  ensureLandscape();
   M5Cardputer.Display.fillScreen(BLACK);
   M5Cardputer.Display.setFont(&fonts::Font0);
   M5Cardputer.Display.setTextSize(1.5);
@@ -317,6 +330,7 @@ void drawWifiList() {
 }
 
 void drawPassInput() {
+  ensureLandscape();
   M5Cardputer.Display.fillScreen(BLACK);
   M5Cardputer.Display.setFont(&fonts::Font0);
   M5Cardputer.Display.setTextSize(1.5);
@@ -325,12 +339,13 @@ void drawPassInput() {
   M5Cardputer.Display.println("SSID: " + WiFi.SSID(selectedWifi));
   M5Cardputer.Display.setTextColor(WHITE, BLACK);
   M5Cardputer.Display.setCursor(5, 35);
-  M5Cardputer.Display.println("Password:");
+  M5Cardputer.Display.println("Password (Auto-Saved):");
   M5Cardputer.Display.setCursor(5, 60);
   M5Cardputer.Display.println("> " + rawInput + "_");
 }
 
 void drawTranslateScreen(String statusMsg = "") {
+  ensureLandscape();
   M5Cardputer.Display.fillScreen(BLACK);
   M5Cardputer.Display.setFont(&fonts::efontJA_16);
   M5Cardputer.Display.setTextSize(1);
@@ -355,6 +370,34 @@ void drawTranslateScreen(String statusMsg = "") {
   }
 }
 
+// 保存済みWi-Fiがあれば自動接続を試みる
+bool tryAutoConnect() {
+  prefs.begin("wifi_cfg", true);
+  String savedSsid = prefs.getString("ssid", "");
+  String savedPass = prefs.getString("pass", "");
+  prefs.end();
+
+  if (savedSsid.length() == 0) return false;
+
+  ensureLandscape();
+  M5Cardputer.Display.fillScreen(BLACK);
+  M5Cardputer.Display.setFont(&fonts::Font0);
+  M5Cardputer.Display.setTextSize(1.5);
+  M5Cardputer.Display.setTextColor(CYAN, BLACK);
+  M5Cardputer.Display.setCursor(10, 30);
+  M5Cardputer.Display.println("Auto Connecting...");
+  M5Cardputer.Display.setCursor(10, 55);
+  M5Cardputer.Display.println(savedSsid);
+
+  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+  int retry = 0;
+  while (WiFi.status() != WL_CONNECTED && retry < 16) {
+    delay(500);
+    retry++;
+  }
+  return (WiFi.status() == WL_CONNECTED);
+}
+
 void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
@@ -374,15 +417,20 @@ void setup() {
     }
   }
 
-  recBuffer = (int16_t*)ps_malloc(MAX_SAMPLES * sizeof(int16_t));
-  if (!recBuffer) recBuffer = (int16_t*)malloc(MAX_SAMPLES * sizeof(int16_t));
+  WiFi.mode(WIFI_STA);
 
+  // 起動時に保存済みWi-Fiへ自動接続（失敗したら一覧選択へ）
+  if (tryAutoConnect()) {
+    currentState = STATE_TRANSLATE;
+    drawTranslateScreen();
+    return;
+  }
+
+  ensureLandscape();
   M5Cardputer.Display.fillScreen(BLACK);
   M5Cardputer.Display.setTextSize(1.5);
   M5Cardputer.Display.setCursor(10, 50);
   M5Cardputer.Display.println("Scanning Wi-Fi...");
-
-  WiFi.mode(WIFI_STA);
   wifiCount = WiFi.scanNetworks();
   drawWifiList();
 }
@@ -390,7 +438,17 @@ void setup() {
 void loop() {
   M5Cardputer.update();
 
+  // --- 音声入力 (G0長押し) ---
   if (currentState == STATE_TRANSLATE && M5Cardputer.BtnA.wasPressed()) {
+    // 録音時だけ動的確保してSSLメモリを確保
+    recBuffer = (int16_t*)ps_malloc(MAX_SAMPLES * sizeof(int16_t));
+    if (!recBuffer) recBuffer = (int16_t*)malloc(MAX_SAMPLES * sizeof(int16_t));
+    if (!recBuffer) {
+      lastResult = "Memory Alloc Fail";
+      drawTranslateScreen();
+      return;
+    }
+
     M5Cardputer.Speaker.end();
     M5Cardputer.Mic.begin();
     drawTranslateScreen("● 録音中... (話してください)");
@@ -410,6 +468,9 @@ void loop() {
       drawTranslateScreen("音声認識中...");
       String detectedLang = "en";
       String recognized = transcribeAudio(recBuffer, recorded, detectedLang);
+      free(recBuffer);
+      recBuffer = nullptr;
+
       rawInput = recognized;
       convertedJa = recognized;
 
@@ -426,10 +487,13 @@ void loop() {
       drawTranslateScreen();
       speakText(lastResult, lastLang);
     } else {
+      free(recBuffer);
+      recBuffer = nullptr;
       drawTranslateScreen();
     }
   }
 
+  // --- キーボード操作 ---
   if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
     Keyboard_Class::KeysState status = M5Cardputer.Keyboard.keysState();
 
@@ -438,20 +502,41 @@ void loop() {
         if (c == ';' || c == 'w') { selectedWifi = (selectedWifi - 1 + wifiCount) % wifiCount; drawWifiList(); }
         else if (c == '.' || c == 's') { selectedWifi = (selectedWifi + 1) % wifiCount; drawWifiList(); }
       }
-      if (status.enter) { rawInput = ""; currentState = STATE_INPUT_PASS; drawPassInput(); }
+      if (status.enter) {
+        // もし選んだSSIDのパスワードが保存済みなら初期入力欄に入れておく
+        prefs.begin("wifi_cfg", true);
+        if (prefs.getString("ssid", "") == WiFi.SSID(selectedWifi)) {
+          rawInput = prefs.getString("pass", "");
+        } else {
+          rawInput = "";
+        }
+        prefs.end();
+        currentState = STATE_INPUT_PASS;
+        drawPassInput();
+      }
     }
     else if (currentState == STATE_INPUT_PASS) {
       for (auto c : status.word) rawInput += c;
       if (status.del && rawInput.length() > 0) rawInput.remove(rawInput.length() - 1);
       if (status.enter) {
+        ensureLandscape();
         M5Cardputer.Display.fillScreen(BLACK);
         M5Cardputer.Display.setCursor(10, 50);
         M5Cardputer.Display.println("Connecting...");
-        WiFi.begin(WiFi.SSID(selectedWifi).c_str(), rawInput.c_str());
+        String targetSsid = WiFi.SSID(selectedWifi);
+        WiFi.begin(targetSsid.c_str(), rawInput.c_str());
         int retry = 0;
         while (WiFi.status() != WL_CONNECTED && retry < 20) { delay(500); retry++; }
         if (WiFi.status() == WL_CONNECTED) {
-          rawInput = ""; currentState = STATE_TRANSLATE; drawTranslateScreen();
+          // 接続成功したら本体メモリ(NVS)にSSIDとパスワードを永続保存
+          prefs.begin("wifi_cfg", false);
+          prefs.putString("ssid", targetSsid);
+          prefs.putString("pass", rawInput);
+          prefs.end();
+
+          rawInput = "";
+          currentState = STATE_TRANSLATE;
+          drawTranslateScreen();
         } else {
           M5Cardputer.Display.println("Failed!"); delay(1500);
           currentState = STATE_SELECT_WIFI; drawWifiList();
@@ -461,6 +546,14 @@ void loop() {
       }
     }
     else if (currentState == STATE_TRANSLATE) {
+      // EscキーでWi-Fi再選択画面に戻る
+      if (status.esc) {
+        WiFi.disconnect();
+        wifiCount = WiFi.scanNetworks();
+        currentState = STATE_SELECT_WIFI;
+        drawWifiList();
+        return;
+      }
       if (status.tab) {
         enToJa = !enToJa;
         rawInput = ""; convertedJa = "";
