@@ -56,6 +56,7 @@ AppState currentState = STATE_SELECT_WIFI;
 
 int wifiCount = 0;
 int selectedWifi = 0;
+int displayRot = 1;
 String groqApiKey = "";
 String rawInput = "";
 String convertedJa = "";
@@ -63,7 +64,6 @@ String lastResult = "";
 String lastLang = "ja";
 bool enToJa = true;
 
-// 録音設定 (16kHz, 16bit, Mono, 最大4秒 = 128KBでSSLメモリを圧迫しない)
 static constexpr size_t SAMPLE_RATE = 16000;
 static constexpr size_t MAX_SAMPLES = SAMPLE_RATE * 4;
 int16_t* recBuffer = nullptr;
@@ -97,25 +97,21 @@ String romajiToHiragana(String input) {
   String res = "";
   int i = 0;
   while (i < input.length()) {
-    // 1. 「nn」は最優先で「ん」に変換（促音「っ」より先に判定！）
     if (i + 1 < input.length() && input[i] == 'n' && input[i+1] == 'n') {
       res += "ん";
       i += 2;
       continue;
     }
-    // 2. 促音（っ）判定（n は除外済み）
     if (i + 1 < input.length() && input[i] == input[i+1] && strchr("kstnhmyrwgzdbp", input[i]) && input[i] != 'n') {
       res += "っ";
       i++;
       continue;
     }
-    // 3. 「n」の後ろが子音（a,i,u,e,o,y,n以外）なら「ん」
     if (input[i] == 'n' && i + 1 < input.length() && !strchr("aiueoyn", input[i+1])) {
       res += "ん";
       i++;
       continue;
     }
-
     bool matched = false;
     for (int len = 3; len >= 1; len--) {
       if (i + len <= input.length()) {
@@ -163,6 +159,7 @@ String convertKanji(String hiragana) {
   WiFiClientSecure client;
   client.setInsecure();
   HTTPClient http;
+  http.setUserAgent("Mozilla/5.0");
   String url = "https://www.google.com/transliterate?langpair=ja-Hira|ja&text=" + urlEncode(hiragana);
   if (http.begin(client, url)) {
     if (http.GET() == 200) {
@@ -185,13 +182,20 @@ String convertKanji(String hiragana) {
 String translateText(String text, String sl, String tl) {
   if (text.length() == 0) return "";
 
-  // 1. Google翻訳（HTTP直接アクセスで高速・安定通信）
+  if (WiFi.status() != WL_CONNECTED) {
+    return "WiFi Disconnected";
+  }
+
+  // 1. Google翻訳（HTTPS + WiFiClientSecure で確実に接続）
   {
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(10000);
     HTTPClient http;
     http.setUserAgent("Mozilla/5.0");
-    http.setTimeout(8000);
-    String url = "http://googleapis.com" + sl + "&tl=" + tl + "&dt=t&q=" + urlEncode(text);
-    if (http.begin(url)) {
+    http.setTimeout(10000);
+    String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=" + sl + "&tl=" + tl + "&dt=t&q=" + urlEncode(text);
+    if (http.begin(client, url)) {
       int code = http.GET();
       if (code == 200) {
         String payload = http.getString();
@@ -209,12 +213,15 @@ String translateText(String text, String sl, String tl) {
     }
   }
 
-  // 2. バックアップ：MyMemory API（Googleが一時ブロックした場合の自動フォールバック）
+  // 2. バックアップ：MyMemory API（HTTPS対応）
   {
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(10000);
     HTTPClient http;
-    http.setTimeout(8000);
-    String url = "http://translated.net" + urlEncode(text) + "&langpair=" + sl + "%7C" + tl;
-    if (http.begin(url)) {
+    http.setTimeout(10000);
+    String url = "https://api.mymemory.translated.net/get?q=" + urlEncode(text) + "&langpair=" + sl + "%7C" + tl;
+    if (http.begin(client, url)) {
       int code = http.GET();
       if (code == 200) {
         String payload = http.getString();
@@ -248,7 +255,6 @@ void speakText(String text, String lang) {
   }
 }
 
-// 録音直前にメモリ確保・送信後に即解放してSSL接続を100%成功させる
 String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLang) {
   if (groqApiKey.length() == 0) return "No groq_key.txt";
 
@@ -334,8 +340,6 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   return "JSON Parse Err";
 }
 
-int displayRot = 0; // 0: キーボードと同じ向き (0, 1, 2, 3 で切替可能)
-
 void ensureLandscape() {
   if (M5Cardputer.Display.getRotation() != displayRot) {
     M5Cardputer.Display.setRotation(displayRot);
@@ -381,11 +385,12 @@ void drawPassInput() {
 
 void drawTranslateScreen(String statusMsg = "") {
   ensureLandscape();
+  int w = M5Cardputer.Display.width();
   M5Cardputer.Display.fillScreen(BLACK);
   M5Cardputer.Display.setFont(&fonts::efontJA_16);
   M5Cardputer.Display.setTextSize(1);
 
-  M5Cardputer.Display.fillRect(0, 0, 240, 20, NAVY);
+  M5Cardputer.Display.fillRect(0, 0, w, 20, NAVY);
   M5Cardputer.Display.setTextColor(WHITE, NAVY);
   M5Cardputer.Display.setCursor(4, 2);
   M5Cardputer.Display.print(enToJa ? "[EN->JA] G0:音声 Tab:切替" : "[JA->EN] G0:音声 Tab:切替");
@@ -395,7 +400,7 @@ void drawTranslateScreen(String statusMsg = "") {
   String dispIn = enToJa ? rawInput : (convertedJa.length() > 0 ? convertedJa : romajiToHiragana(rawInput));
   M5Cardputer.Display.println("In: " + dispIn + "_");
 
-  M5Cardputer.Display.drawLine(0, 48, 240, 48, DARKGREY);
+  M5Cardputer.Display.drawLine(0, 48, w, 48, DARKGREY);
   M5Cardputer.Display.setTextColor(WHITE, BLACK);
   M5Cardputer.Display.setCursor(4, 53);
   if (statusMsg.length() > 0) {
@@ -405,7 +410,6 @@ void drawTranslateScreen(String statusMsg = "") {
   }
 }
 
-// 保存済みWi-Fiがあれば自動接続を試みる
 bool tryAutoConnect() {
   prefs.begin("wifi_cfg", true);
   String savedSsid = prefs.getString("ssid", "");
@@ -436,7 +440,12 @@ bool tryAutoConnect() {
 void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
-  M5Cardputer.Display.setRotation(1);
+
+  prefs.begin("wifi_cfg", true);
+  displayRot = prefs.getInt("rot", 1);
+  prefs.end();
+
+  M5Cardputer.Display.setRotation(displayRot);
   M5Cardputer.Display.setTextWrap(true);
 
   M5Cardputer.Speaker.setVolume(220);
@@ -454,7 +463,6 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
 
-  // 起動時に保存済みWi-Fiへ自動接続（失敗したら一覧選択へ）
   if (tryAutoConnect()) {
     currentState = STATE_TRANSLATE;
     drawTranslateScreen();
@@ -473,9 +481,7 @@ void setup() {
 void loop() {
   M5Cardputer.update();
 
-  // --- 音声入力 (G0長押し) ---
   if (currentState == STATE_TRANSLATE && M5Cardputer.BtnA.wasPressed()) {
-    // 録音時だけ動的確保してSSLメモリを確保
     recBuffer = (int16_t*)ps_malloc(MAX_SAMPLES * sizeof(int16_t));
     if (!recBuffer) recBuffer = (int16_t*)malloc(MAX_SAMPLES * sizeof(int16_t));
     if (!recBuffer) {
@@ -528,7 +534,6 @@ void loop() {
     }
   }
 
-  // --- キーボード操作 ---
   if (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) {
     Keyboard_Class::KeysState status = M5Cardputer.Keyboard.keysState();
 
@@ -536,9 +541,15 @@ void loop() {
       for (auto c : status.word) {
         if (c == ';' || c == 'w') { selectedWifi = (selectedWifi - 1 + wifiCount) % wifiCount; drawWifiList(); }
         else if (c == '.' || c == 's') { selectedWifi = (selectedWifi + 1) % wifiCount; drawWifiList(); }
+        else if (c == '@') {
+          displayRot = (displayRot + 1) % 4;
+          prefs.begin("wifi_cfg", false);
+          prefs.putInt("rot", displayRot);
+          prefs.end();
+          drawWifiList();
+        }
       }
       if (status.enter) {
-        // もし選んだSSIDのパスワードが保存済みなら初期入力欄に入れておく
         prefs.begin("wifi_cfg", true);
         if (prefs.getString("ssid", "") == WiFi.SSID(selectedWifi)) {
           rawInput = prefs.getString("pass", "");
@@ -563,7 +574,6 @@ void loop() {
         int retry = 0;
         while (WiFi.status() != WL_CONNECTED && retry < 20) { delay(500); retry++; }
         if (WiFi.status() == WL_CONNECTED) {
-          // 接続成功したら本体メモリ(NVS)にSSIDとパスワードを永続保存
           prefs.begin("wifi_cfg", false);
           prefs.putString("ssid", targetSsid);
           prefs.putString("pass", rawInput);
@@ -580,14 +590,21 @@ void loop() {
         drawPassInput();
       }
     }
-        else if (currentState == STATE_TRANSLATE) {
-      // ` (バッククォート) または ~ キーでWi-Fi再選択画面に戻る
+    else if (currentState == STATE_TRANSLATE) {
       for (auto c : status.word) {
         if (c == '`' || c == '~') {
           WiFi.disconnect();
           wifiCount = WiFi.scanNetworks();
           currentState = STATE_SELECT_WIFI;
           drawWifiList();
+          return;
+        }
+        if (c == '@') {
+          displayRot = (displayRot + 1) % 4;
+          prefs.begin("wifi_cfg", false);
+          prefs.putInt("rot", displayRot);
+          prefs.end();
+          drawTranslateScreen();
           return;
         }
       }
@@ -600,39 +617,4 @@ void loop() {
       if (status.space) {
         if (!enToJa && rawInput.length() > 0) {
           drawTranslateScreen("漢字変換中...");
-          convertedJa = convertKanji(romajiToHiragana(rawInput));
-          drawTranslateScreen();
-        } else {
-          rawInput += ' ';
-          drawTranslateScreen();
-        }
-        return;
-      }
-      for (auto c : status.word) {
-        if (c == '\\') {
-          speakText(lastResult, lastLang);
-          return;
-        }
-        rawInput += c;
-        convertedJa = "";
-      }
-      if (status.del && rawInput.length() > 0) {
-        rawInput.remove(rawInput.length() - 1);
-        convertedJa = "";
-      }
-      if (status.enter && rawInput.length() > 0) {
-        String textToTranslate = enToJa ? rawInput : (convertedJa.length() > 0 ? convertedJa : romajiToHiragana(rawInput));
-        String sl = enToJa ? "en" : "ja";
-        String tl = enToJa ? "ja" : "en";
-        drawTranslateScreen("翻訳中...");
-        lastResult = translateText(textToTranslate, sl, tl);
-        lastLang = tl;
-        rawInput = ""; convertedJa = "";
-        drawTranslateScreen();
-        speakText(lastResult, lastLang);
-      } else {
-        drawTranslateScreen();
-      }
-    }
-  }
-}
+          convertedJa = convertKanji(romajiToHiragana(rawInput)
