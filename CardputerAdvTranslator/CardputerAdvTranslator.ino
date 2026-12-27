@@ -186,7 +186,6 @@ String translateText(String text, String sl, String tl) {
     return "WiFi Disconnected";
   }
 
-  // 1. Google翻訳（HTTPS + WiFiClientSecure で確実に接続）
   {
     WiFiClientSecure client;
     client.setInsecure();
@@ -213,7 +212,6 @@ String translateText(String text, String sl, String tl) {
     }
   }
 
-  // 2. バックアップ：MyMemory API（HTTPS対応）
   {
     WiFiClientSecure client;
     client.setInsecure();
@@ -617,4 +615,8 @@ void loop() {
       if (status.space) {
         if (!enToJa && rawInput.length() > 0) {
           drawTranslateScreen("漢字変換中...");
-          convertedJa = convertKanji(romajiToHiragana(rawInput)
+          convertedJa = convertKanji(romajiToHiragana(rawInput));
+          drawTranslateScreen();
+        } else {
+          rawInput += ' ';
+       
