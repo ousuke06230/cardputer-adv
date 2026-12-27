@@ -212,7 +212,6 @@ void speakText(String text, String lang) {
   }
 }
 
-// メモリ節約・確実接続版 Groq Whisper API送信
 String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLang) {
   if (groqApiKey.length() == 0) return "No groq_key.txt";
 
@@ -236,24 +235,10 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   };
 
   String boundary = "----CardputerBoundary";
-  String head = "--" + boundary + "
-Content-Disposition: form-data; name="file"; filename="audio.wav"
-Content-Type: audio/wav
-
-";
-  String tail = "
---" + boundary + "
-Content-Disposition: form-data; name="model"
-
-whisper-large-v3-turbo
-" +
-                "--" + boundary + "
-Content-Disposition: form-data; name="response_format"
-
-verbose_json
-" +
-                "--" + boundary + "--
-";
+  String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n";
+  String tail = "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-large-v3-turbo\r\n" +
+                "--" + boundary + "\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nverbose_json\r\n" +
+                "--" + boundary + "--\r\n";
 
   uint32_t totalLen = head.length() + 44 + dataSize + tail.length();
 
@@ -267,7 +252,6 @@ verbose_json
   client.print(head);
   client.write(wavHeader, 44);
 
-  // 分割送信でバッファ詰まり防止
   const uint8_t* ptr = (const uint8_t*)samples;
   size_t remaining = dataSize;
   while (remaining > 0) {
@@ -290,10 +274,8 @@ verbose_json
   }
 
   while (client.connected() || client.available()) {
-    String line = client.readStringUntil('
-');
-    if (line == "
-") break;
+    String line = client.readStringUntil('\n');
+    if (line == "\r") break;
   }
   String response = client.readString();
   client.stop();
@@ -386,8 +368,7 @@ void setup() {
   if (SD.begin(12)) {
     if (SD.exists("/groq_key.txt")) {
       File f = SD.open("/groq_key.txt");
-      groqApiKey = f.readStringUntil('
-');
+      groqApiKey = f.readStringUntil('\n');
       groqApiKey.trim();
       f.close();
     }
@@ -432,7 +413,6 @@ void loop() {
       rawInput = recognized;
       convertedJa = recognized;
 
-      // 認識エラー時は翻訳せずエラー表示のみにする
       if (recognized.startsWith("SSL ") || recognized.startsWith("Groq ") || recognized.startsWith("API:") || recognized.startsWith("No ") || recognized.startsWith("JSON")) {
         lastResult = recognized;
         drawTranslateScreen();
@@ -499,7 +479,7 @@ void loop() {
         return;
       }
       for (auto c : status.word) {
-        if (c == '\') {
+        if (c == '\\') {
           speakText(lastResult, lastLang);
           return;
         }
