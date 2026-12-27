@@ -1,0 +1,24 @@
+name: Build Cardputer Adv Translator
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+      - name: Install ESP32 & Libraries
+        run: |
+          arduino-cli config init
+          arduino-cli config set board_manager.additional_urls https://m5stack.oss-cn-shenzhen.aliyuncs.com/resource/arduino/package_m5stack_index.json
+          arduino-cli core update-index
+          arduino-cli core install m5stack:esp32
+          arduino-cli lib install "M5Cardputer" "M5Unified" "M5GFX" "ArduinoJson" "ESP8266Audio"
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn m5stack:esp32:m5stack_cardputer --output-dir ./build ./CardputerAdvTranslator
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CardputerAdvTranslator-bin
+          path: ./build/CardputerAdvTranslator.ino.bin
