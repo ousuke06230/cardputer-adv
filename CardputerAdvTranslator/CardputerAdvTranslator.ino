@@ -325,9 +325,11 @@ String transcribeAudio(int16_t* samples, size_t sampleCount, String& detectedLan
   return "JSON Parse Err";
 }
 
+int displayRot = 0; // 0: キーボードと同じ向き (0, 1, 2, 3 で切替可能)
+
 void ensureLandscape() {
-  if (M5Cardputer.Display.width() < M5Cardputer.Display.height()) {
-    M5Cardputer.Display.setRotation(1);
+  if (M5Cardputer.Display.getRotation() != displayRot) {
+    M5Cardputer.Display.setRotation(displayRot);
   }
 }
 
