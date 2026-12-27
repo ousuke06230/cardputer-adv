@@ -545,14 +545,16 @@ void loop() {
         drawPassInput();
       }
     }
-    else if (currentState == STATE_TRANSLATE) {
-      // EscキーでWi-Fi再選択画面に戻る
-      if (status.esc) {
-        WiFi.disconnect();
-        wifiCount = WiFi.scanNetworks();
-        currentState = STATE_SELECT_WIFI;
-        drawWifiList();
-        return;
+        else if (currentState == STATE_TRANSLATE) {
+      // ` (バッククォート) または ~ キーでWi-Fi再選択画面に戻る
+      for (auto c : status.word) {
+        if (c == '`' || c == '~') {
+          WiFi.disconnect();
+          wifiCount = WiFi.scanNetworks();
+          currentState = STATE_SELECT_WIFI;
+          drawWifiList();
+          return;
+        }
       }
       if (status.tab) {
         enToJa = !enToJa;
